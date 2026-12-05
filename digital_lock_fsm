@@ -1,0 +1,121 @@
+module digital_lock_fsm #(
+    parameter [15:0] STORED_PASSCODE = 16'h1234, // 4 BCD/hex digits: 1, 2, 3, 4
+    parameter integer MAX_FAILS      = 3,        // Lockout after 3 wrong sequences
+    parameter integer UNLOCK_CYCLES  = 8,        // Cycles safe stays unlocked
+    parameter integer LOCKOUT_CYCLES = 20        // Cycles locked out before retry
+)(
+    input  wire        clk,
+    input  wire        rst_n,       // Active-low synchronous reset
+    input  wire        enter_pulse, // 1-cycle pulse per entered digit
+    input  wire [3:0]  digit_in,    // Current digit (4 bits)
+    output reg         unlocked,    // 1 when safe door/latch is unlocked
+    output reg         locked_out,  // 1 during penalty lockout
+    output reg  [1:0]  fail_count,  // Number of consecutive failed attempts
+    output reg  [2:0]  digits_entered
+);
+
+    localparam [1:0] S_IDLE     = 2'd0,
+                     S_CHECK    = 2'd1,
+                     S_UNLOCKED = 2'd2,
+                     S_LOCKOUT  = 2'd3;
+
+    reg [1:0]  state, next_state;
+    reg [15:0] code_shift;
+    reg [15:0] timer_cnt;
+
+    // State and sequential datapath logic
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            state          <= S_IDLE;
+            code_shift     <= 16'd0;
+            digits_entered <= 3'd0;
+            fail_count     <= 2'd0;
+            timer_cnt      <= 16'd0;
+        end else begin
+            state <= next_state;
+
+            case (state)
+                S_IDLE: begin
+                    timer_cnt <= 16'd0;
+                    if (enter_pulse) begin
+                        code_shift     <= {code_shift[11:0], digit_in};
+                        digits_entered <= digits_entered + 3'd1;
+                    end
+                end
+
+                S_CHECK: begin
+                    digits_entered <= 3'd0;
+                    code_shift     <= 16'd0;
+                    if (code_shift == STORED_PASSCODE) begin
+                        fail_count <= 2'd0;
+                        timer_cnt  <= 16'd0;
+                    end else begin
+                        if (fail_count + 2'd1 >= MAX_FAILS) begin
+                            fail_count <= MAX_FAILS[1:0];
+                            timer_cnt  <= 16'd0;
+                        end else begin
+                            fail_count <= fail_count + 2'd1;
+                        end
+                    end
+                end
+
+                S_UNLOCKED: begin
+                    timer_cnt <= timer_cnt + 16'd1;
+                end
+
+                S_LOCKOUT: begin
+                    if (timer_cnt + 16'd1 >= LOCKOUT_CYCLES) begin
+                        timer_cnt  <= 16'd0;
+                        fail_count <= 2'd0; // Reset attempt counter after lockout expires
+                    end else begin
+                        timer_cnt <= timer_cnt + 16'd1;
+                    end
+                end
+
+                default: begin
+                    state <= S_IDLE;
+                end
+            endcase
+        end
+    end
+
+    // Next-state logic
+    always @(*) begin
+        next_state = state;
+
+        case (state)
+            S_IDLE: begin
+                if (enter_pulse && (digits_entered + 3'd1 == 3'd4))
+                    next_state = S_CHECK;
+            end
+
+            S_CHECK: begin
+                if (code_shift == STORED_PASSCODE)
+                    next_state = S_UNLOCKED;
+                else if (fail_count + 2'd1 >= MAX_FAILS)
+                    next_state = S_LOCKOUT;
+                else
+                    next_state = S_IDLE;
+            end
+
+            S_UNLOCKED: begin
+                if (timer_cnt + 16'd1 >= UNLOCK_CYCLES)
+                    next_state = S_IDLE;
+            end
+
+            S_LOCKOUT: begin
+                if (timer_cnt + 16'd1 >= LOCKOUT_CYCLES)
+                    next_state = S_IDLE;
+            end
+
+            default: next_state = S_IDLE;
+        endcase
+    end
+
+    // Output logic
+    always @(*) begin
+        unlocked   = (state == S_UNLOCKED);
+        locked_out = (state == S_LOCKOUT);
+    end
+
+endmodule
